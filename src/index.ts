@@ -7,11 +7,12 @@ export {
   findHardcodedLocalhost,
   findApparentSecrets,
   hasHealthCheck,
+  parseConfig,
   parseEnvExample,
   readmeHasRunInstructions,
   startScriptTarget,
 } from "./rules";
-export { formatReport } from "./report";
+export { formatMarkdownReport, formatReport } from "./report";
 export { scanProject } from "./scan";
-export { AnalysisResult, Finding, ProjectSnapshot, Severity, SourceFile } from "./types";
+export { AnalysisResult, DeployCheckConfig, Finding, ProjectSnapshot, Severity, SourceFile } from "./types";
 export type { EnvExampleUpdate } from "./rules";

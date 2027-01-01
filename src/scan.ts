@@ -174,5 +174,6 @@ export function scanProject(root: string): ProjectSnapshot {
     gitignore: readTextIfExists(join(root, ".gitignore")),
     lockFiles,
     existingFiles,
+    configContent: readTextIfExists(join(root, "deploycheck.config.json")),
   };
 }

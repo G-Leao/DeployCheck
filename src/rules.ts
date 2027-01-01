@@ -1,4 +1,4 @@
-import { AnalysisResult, Finding, ProjectSnapshot, Severity, SourceFile } from "./types";
+import { AnalysisResult, DeployCheckConfig, Finding, ProjectSnapshot, Severity, SourceFile } from "./types";
 
 /**
  * Regras puras do DeployCheck. Nenhuma função deste arquivo acessa o disco,
@@ -159,6 +159,54 @@ export function buildEnvExample(existingContent: string | null, usedVars: string
   return { content: lines.join("\n") + "\n", added };
 }
 
+
+export interface ParsedConfig {
+  config: DeployCheckConfig;
+  error: string | null;
+}
+
+/** Lê o deploycheck.config.json sem confiar nele: formato errado vira erro claro. */
+export function parseConfig(content: string | null | undefined): ParsedConfig {
+  if (!content) return { config: {}, error: null };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch (error) {
+    return { config: {}, error: error instanceof Error ? error.message : String(error) };
+  }
+  const record = asRecord(parsed);
+  if (!record) return { config: {}, error: "o conteúdo não é um objeto JSON" };
+  const config: DeployCheckConfig = {};
+  if (record.ignore !== undefined) {
+    if (!Array.isArray(record.ignore) || record.ignore.some((item) => typeof item !== "string")) {
+      return { config: {}, error: "o campo ignore precisa ser uma lista de textos" };
+    }
+    config.ignore = record.ignore as string[];
+  }
+  if (record.severity !== undefined) {
+    const severity = asRecord(record.severity);
+    if (!severity) return { config: {}, error: "o campo severity precisa ser um objeto" };
+    const valid = new Set(["erro", "aviso", "info", "off"]);
+    for (const [id, value] of Object.entries(severity)) {
+      if (typeof value !== "string" || !valid.has(value)) {
+        return { config: {}, error: `gravidade inválida para a regra ${id}` };
+      }
+    }
+    config.severity = severity as Record<string, Severity | "off">;
+  }
+  return { config, error: null };
+}
+
+function applyConfig(findings: Finding[], config: DeployCheckConfig): Finding[] {
+  const ignored = new Set(config.ignore ?? []);
+  return findings
+    .filter((finding) => !ignored.has(finding.id) && config.severity?.[finding.id] !== "off")
+    .map((finding) => {
+      const severity = config.severity?.[finding.id];
+      return severity && severity !== "off" ? { ...finding, severity } : finding;
+    });
+}
+
 const BUILD_OUTPUT_DIRS = new Set(["dist", "build", "out", ".next", "coverage"]);
 
 /**
@@ -210,7 +258,7 @@ export function findHardcodedLocalhost(files: SourceFile[]): LineHit[] {
   return hits;
 }
 
-export function analyzeProject(snapshot: ProjectSnapshot): AnalysisResult {
+export function analyzeProject(snapshot: ProjectSnapshot, configOverride?: DeployCheckConfig): AnalysisResult {
   const findings: Finding[] = [];
   const pkg = snapshot.packageJson;
   const scripts = pkg ? asRecord(pkg.scripts) : null;
@@ -454,6 +502,23 @@ export function analyzeProject(snapshot: ProjectSnapshot): AnalysisResult {
       location: "package.json",
     });
   }
+
+  const parsedConfig = configOverride
+    ? { config: configOverride, error: null }
+    : parseConfig(snapshot.configContent);
+  const configured = applyConfig(findings, parsedConfig.config);
+  if (parsedConfig.error) {
+    configured.push({
+      id: "config-invalida",
+      severity: "erro",
+      title: "Arquivo de configuração inválido",
+      cause: `O deploycheck.config.json existe, mas eu não consegui aplicar: ${parsedConfig.error}. Nenhuma regra foi ignorada nem teve a gravidade mudada.`,
+      fix: 'Corrija o deploycheck.config.json. O formato aceito é { "ignore": ["ci-ausente"], "severity": { "health-check-ausente": "erro" } }.',
+      location: "deploycheck.config.json",
+    });
+  }
+  findings.length = 0;
+  findings.push(...configured);
 
   findings.sort(
     (a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || a.id.localeCompare(b.id)

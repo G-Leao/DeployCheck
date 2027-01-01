@@ -65,6 +65,21 @@ Quando a análise aponta variável usada e não documentada, eu corrijo só essa
 node dist/cli.js caminho/do/projeto --write-env-example
 ```
 
+Eu gero o relatório em Markdown com `--format markdown`, pronto para colar numa descrição de PR ou numa issue. Os formatos aceitos são `text`, `json` e `markdown`, e `--json` continua funcionando como atalho:
+
+```bash
+node dist/cli.js caminho/do/projeto --format markdown
+```
+
+Quando uma regra não faz sentido para um projeto específico, eu declaro isso num `deploycheck.config.json` na raiz, em vez de ignorar o relatório inteiro. Eu consigo ignorar regras pelo identificador, mudar a gravidade de uma regra ou desligar uma regra com `off`. Configuração inválida vira erro no relatório e nenhuma regra é aplicada, para eu nunca achar que desliguei algo que continua ativo:
+
+```json
+{
+  "ignore": ["ci-ausente"],
+  "severity": { "health-check-ausente": "erro", "lockfile-ausente": "off" }
+}
+```
+
 Eu consulto `node dist/cli.js --help` para rever as opções e `node dist/cli.js --version` para ver a versão.
 
 ## Códigos de saída
@@ -103,7 +118,7 @@ src/
   types.ts    tipos da fotografia do projeto e dos achados
   rules.ts    regras puras de análise e cálculo do código de saída
   scan.ts     leitura do projeto no disco
-  report.ts   montagem do relatório de terminal
+  report.ts   montagem dos relatórios de terminal e Markdown
   cli.ts      entrada de linha de comando
   index.ts    exportações públicas
 test/

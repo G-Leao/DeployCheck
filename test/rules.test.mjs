@@ -11,7 +11,9 @@ import {
   exitCodeFor,
   extractEnvUsed,
   findApparentSecrets,
+  formatMarkdownReport,
   formatReport,
+  parseConfig,
   parseEnvExample,
   scanProject,
 } from "../dist/index.js";
@@ -378,4 +380,51 @@ test("CLI com --write-env-example completa o arquivo e analisa de novo", () => {
   assert.match(run.stdout, /\.env\.example atualizado com: DATABASE_URL/);
   assert.ok(!run.stdout.includes("env-nao-documentada"));
   assert.ok(!run.stdout.includes("fora do .env.example"));
+});
+
+test("configuração ignora regra, muda gravidade e desliga regra", () => {
+  const snapshot = okSnapshot({ ciFiles: [], readme: "# Projeto\n\nSem comando.\n" });
+  const plain = analyzeProject(snapshot);
+  assert.ok(ids(plain).includes("ci-ausente"));
+
+  const configured = analyzeProject(snapshot, {
+    ignore: ["ci-ausente"],
+    severity: { "readme-sem-como-rodar": "erro" },
+  });
+  assert.ok(!ids(configured).includes("ci-ausente"));
+  assert.equal(configured.findings.find((f) => f.id === "readme-sem-como-rodar").severity, "erro");
+  assert.equal(exitCodeFor(configured, false), 1);
+
+  const off = analyzeProject(snapshot, { severity: { "ci-ausente": "off" } });
+  assert.ok(!ids(off).includes("ci-ausente"));
+});
+
+test("configuração inválida vira erro e nenhuma regra é aplicada", () => {
+  assert.equal(parseConfig("{ quebrado").error !== null, true);
+  assert.equal(parseConfig('{"ignore": "ci-ausente"}').error !== null, true);
+  assert.deepEqual(parseConfig(null), { config: {}, error: null });
+
+  const result = analyzeProject(okSnapshot({ ciFiles: [], configContent: "{ quebrado" }));
+  assert.ok(ids(result).includes("config-invalida"));
+  assert.ok(ids(result).includes("ci-ausente"));
+});
+
+test("relatório em Markdown tem tabela e escapa o separador", () => {
+  const result = analyzeProject(okSnapshot({ ciFiles: [] }));
+  const markdown = formatMarkdownReport(result, { projectPath: "projeto", strict: false, useColor: false });
+  assert.match(markdown, /^## DeployCheck/);
+  assert.match(markdown, /\| AVISO \| Nenhum CI encontrado \|/);
+
+  const clean = formatMarkdownReport(analyzeProject(okSnapshot()), { projectPath: "projeto", strict: false, useColor: false });
+  assert.match(clean, /Nenhum problema encontrado/);
+});
+
+test("CLI aceita --format markdown e recusa formato desconhecido com código 2", () => {
+  const cli = join(root, "dist", "cli.js");
+  const run = spawnSync(process.execPath, [cli, join(root, "examples", "projeto-ok"), "--format", "markdown"], { encoding: "utf8" });
+  assert.equal(run.status, 0);
+  assert.match(run.stdout, /^## DeployCheck/);
+
+  const bad = spawnSync(process.execPath, [cli, "--format", "xml"], { encoding: "utf8" });
+  assert.equal(bad.status, 2);
 });

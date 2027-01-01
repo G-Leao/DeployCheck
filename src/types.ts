@@ -44,6 +44,15 @@ export interface ProjectSnapshot {
   lockFiles?: string[];
   /** Caminhos relativos de arquivos existentes fora das pastas ignoradas. */
   existingFiles?: string[];
+  /** Conteúdo bruto do deploycheck.config.json, quando existir. */
+  configContent?: string | null;
+}
+
+export interface DeployCheckConfig {
+  /** Identificadores de regras que eu não quero ver no relatório. */
+  ignore?: string[];
+  /** Gravidade nova por regra, ou "off" para desligar a regra. */
+  severity?: Record<string, Severity | "off">;
 }
 
 export interface AnalysisResult {
