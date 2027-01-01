@@ -1,0 +1,26 @@
+{
+  "bin": {
+    "deploycheck": "dist/cli.js"
+  },
+  "description": "CLI que analisa um projeto Node antes do deploy e aponta problemas com causa e correção.",
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^5.7.0"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT",
+  "main": "dist/index.js",
+  "name": "deploycheck",
+  "private": true,
+  "scripts": {
+    "build": "tsc",
+    "example:ok": "node dist/cli.js examples/projeto-ok",
+    "example:problemas": "node dist/cli.js examples/projeto-com-problemas",
+    "start": "node dist/cli.js",
+    "test": "npm run build && node --test"
+  },
+  "types": "dist/index.d.ts",
+  "version": "0.1.0"
+}
