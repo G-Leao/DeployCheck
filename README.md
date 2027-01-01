@@ -22,6 +22,10 @@ Eu escrevi a ferramenta em TypeScript para Node, sem dependência de execução.
 | README sem instruções de como rodar | aviso |
 | Nenhum CI encontrado | aviso |
 | Versão do Node não declarada ou declarada como qualquer uma | aviso |
+| Nenhum arquivo de trava de dependências | aviso |
+| Script start apontando para arquivo que não existe | erro |
+| Porta fixa no código, sem ler a variável PORT | aviso |
+| Endereço local fixo no código | aviso |
 
 Quando eu encontro um segredo aparente, eu mostro só o arquivo, a linha e o tipo. Eu nunca imprimo o valor encontrado, porque o relatório não pode virar uma nova cópia do segredo.
 
@@ -74,7 +78,7 @@ npm run example:problemas
 npm run example:ok
 ```
 
-O exemplo com problemas termina com código de saída 1 e mostra 3 erros e 5 avisos: falta script start, a variável API_KEY é usada e não está documentada, existe um segredo aparente no código, uma variável documentada não é usada, não há health check, o README não explica como rodar, não há CI e a versão do Node não está declarada. O valor de segredo desse exemplo é fictício e existe só para disparar a regra. O exemplo correto termina com código de saída 0.
+O exemplo com problemas termina com código de saída 1 e mostra 3 erros e 6 avisos: falta script start, a variável API_KEY é usada e não está documentada, existe um segredo aparente no código, uma variável documentada não é usada, não há health check, o README não explica como rodar, não há CI, a versão do Node não está declarada e falta o arquivo de trava de dependências. O valor de segredo desse exemplo é fictício e existe só para disparar a regra. O exemplo correto termina com código de saída 0.
 
 ## Como eu testo
 

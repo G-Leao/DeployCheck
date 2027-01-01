@@ -66,9 +66,10 @@ function toRelative(root: string, path: string): string {
   return relative(root, path).split(sep).join("/");
 }
 
-function collectFiles(root: string): { sourceFiles: SourceFile[]; ciFiles: string[] } {
+function collectFiles(root: string): { sourceFiles: SourceFile[]; ciFiles: string[]; existingFiles: string[] } {
   const sourceFiles: SourceFile[] = [];
   const ciFiles: string[] = [];
+  const existingFiles: string[] = [];
 
   const walk = (dir: string): void => {
     let entries: string[];
@@ -95,6 +96,7 @@ function collectFiles(root: string): { sourceFiles: SourceFile[]; ciFiles: strin
         continue;
       }
       if (!stats.isFile()) continue;
+      existingFiles.push(rel);
 
       const isWorkflow =
         rel.startsWith(".github/workflows/") && (entry.endsWith(".yml") || entry.endsWith(".yaml"));
@@ -117,7 +119,7 @@ function collectFiles(root: string): { sourceFiles: SourceFile[]; ciFiles: strin
   };
 
   walk(root);
-  return { sourceFiles, ciFiles };
+  return { sourceFiles, ciFiles, existingFiles };
 }
 
 export function scanProject(root: string): ProjectSnapshot {
@@ -150,7 +152,14 @@ export function scanProject(root: string): ProjectSnapshot {
   const nodeVersionFile =
     readTextIfExists(join(root, ".nvmrc")) ?? readTextIfExists(join(root, ".node-version"));
 
-  const { sourceFiles, ciFiles } = collectFiles(root);
+  const { sourceFiles, ciFiles, existingFiles } = collectFiles(root);
+  const lockFiles = [
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "bun.lockb",
+    "bun.lock",
+  ].filter((name) => existsSync(join(root, name)));
 
   return {
     packageJson,
@@ -163,5 +172,7 @@ export function scanProject(root: string): ProjectSnapshot {
     nodeVersionFile,
     hasDotEnv: existsSync(join(root, ".env")),
     gitignore: readTextIfExists(join(root, ".gitignore")),
+    lockFiles,
+    existingFiles,
   };
 }

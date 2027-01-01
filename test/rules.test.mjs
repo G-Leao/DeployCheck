@@ -36,6 +36,8 @@ function okSnapshot(overrides = {}) {
     nodeVersionFile: null,
     hasDotEnv: false,
     gitignore: "node_modules/\n.env\n",
+    lockFiles: ["package-lock.json"],
+    existingFiles: ["package.json", "src/index.ts"],
     ...overrides,
   };
 }
@@ -220,7 +222,7 @@ test(".nvmrc satisfaz a declaração de versão do Node", () => {
 test("exemplo com problemas gera os achados esperados ao ler do disco", () => {
   const result = analyzeProject(scanProject(join(root, "examples", "projeto-com-problemas")));
   assert.equal(result.errors, 3);
-  assert.equal(result.warnings, 5);
+  assert.equal(result.warnings, 6);
   for (const id of [
     "script-start-ausente",
     "env-nao-documentada",
@@ -230,6 +232,7 @@ test("exemplo com problemas gera os achados esperados ao ler do disco", () => {
     "readme-sem-como-rodar",
     "ci-ausente",
     "versao-node-ausente",
+    "lockfile-ausente",
   ]) {
     assert.ok(ids(result).includes(id), `esperava o achado ${id}`);
   }
@@ -254,7 +257,7 @@ test("CLI sai com 1 no exemplo com problemas e 0 no exemplo correto", () => {
   });
   assert.equal(bad.status, 1);
   assert.match(bad.stdout, /\[ERRO\]/);
-  assert.match(bad.stdout, /Resumo: 3 erro\(s\), 5 aviso\(s\)/);
+  assert.match(bad.stdout, /Resumo: 3 erro\(s\), 6 aviso\(s\)/);
 
   const good = spawnSync(process.execPath, [cli, join(root, "examples", "projeto-ok")], {
     encoding: "utf8",
@@ -273,8 +276,8 @@ test("CLI em modo JSON devolve resumo e achados estruturados", () => {
   assert.equal(run.status, 1);
   const parsed = JSON.parse(run.stdout);
   assert.equal(parsed.exitCode, 1);
-  assert.deepEqual(parsed.summary, { errors: 3, warnings: 5, infos: 0 });
-  assert.equal(parsed.findings.length, 8);
+  assert.deepEqual(parsed.summary, { errors: 3, warnings: 6, infos: 0 });
+  assert.equal(parsed.findings.length, 9);
 });
 
 test("CLI sai com 2 em caminho inexistente e em opção desconhecida", () => {
@@ -284,4 +287,61 @@ test("CLI sai com 2 em caminho inexistente e em opção desconhecida", () => {
 
   const unknown = spawnSync(process.execPath, [cli, "--opcao-inventada"], { encoding: "utf8" });
   assert.equal(unknown.status, 2);
+});
+
+test("lockfile ausente é aviso e presente não gera achado", () => {
+  const missing = analyzeProject(okSnapshot({ lockFiles: [] }));
+  assert.equal(missing.findings.find((f) => f.id === "lockfile-ausente").severity, "aviso");
+  const present = analyzeProject(okSnapshot());
+  assert.ok(!ids(present).includes("lockfile-ausente"));
+});
+
+test("start apontando para arquivo inexistente é erro, saída de build não é conferida", () => {
+  const missing = analyzeProject(
+    okSnapshot({
+      packageJson: { name: "projeto", scripts: { build: "tsc", start: "node src/servidor.js" }, engines: { node: ">=20" } },
+    })
+  );
+  assert.equal(missing.findings.find((f) => f.id === "start-arquivo-inexistente").severity, "erro");
+
+  const buildOutput = analyzeProject(okSnapshot());
+  assert.ok(!ids(buildOutput).includes("start-arquivo-inexistente"));
+});
+
+test("porta fixa sem ler PORT é aviso e lendo PORT não gera achado", () => {
+  const fixed = analyzeProject(
+    okSnapshot({
+      envExampleVars: [],
+      envExampleContent: "",
+      sourceFiles: [{ path: "src/index.ts", content: 'app.get("/health", handler);\napp.listen(3000);\n' }],
+    })
+  );
+  const finding = fixed.findings.find((f) => f.id === "porta-fixa");
+  assert.equal(finding.severity, "aviso");
+  assert.equal(finding.location, "src/index.ts:2");
+
+  const fromEnv = analyzeProject(
+    okSnapshot({
+      sourceFiles: [{ path: "src/index.ts", content: 'const port = process.env.PORT;\napp.get("/health", handler);\napp.listen(3000);\n' }],
+    })
+  );
+  assert.ok(!ids(fromEnv).includes("porta-fixa"));
+});
+
+test("localhost fixo é aviso e reserva com variável de ambiente não gera achado", () => {
+  const fixed = analyzeProject(
+    okSnapshot({
+      sourceFiles: [{ path: "src/index.ts", content: 'process.env.PORT;\napp.get("/health", handler);\nconst api = "http://localhost:3333";\n' }],
+    })
+  );
+  assert.equal(fixed.findings.find((f) => f.id === "localhost-fixo").location, "src/index.ts:3");
+
+  const fallback = analyzeProject(
+    okSnapshot({
+      envExampleVars: ["PORT", "API_URL"],
+      envExampleContent: "PORT=\nAPI_URL=\n",
+      sourceFiles: [{ path: "src/index.ts", content: 'process.env.PORT;\napp.get("/health", handler);\nconst api = process.env.API_URL || "http://localhost:3333";\n' }],
+    })
+  );
+  assert.ok(!ids(fallback).includes("localhost-fixo"));
 });

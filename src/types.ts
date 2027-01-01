@@ -40,6 +40,10 @@ export interface ProjectSnapshot {
   hasDotEnv: boolean;
   /** Conteúdo do .gitignore, ou null quando ele não existe. */
   gitignore: string | null;
+  /** Arquivos de trava de dependências encontrados na raiz. */
+  lockFiles?: string[];
+  /** Caminhos relativos de arquivos existentes fora das pastas ignoradas. */
+  existingFiles?: string[];
 }
 
 export interface AnalysisResult {
