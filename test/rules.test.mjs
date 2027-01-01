@@ -1,0 +1,287 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  analyzeProject,
+  exitCodeFor,
+  extractEnvUsed,
+  findApparentSecrets,
+  formatReport,
+  parseEnvExample,
+  scanProject,
+} from "../dist/index.js";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+function okSnapshot(overrides = {}) {
+  return {
+    packageJson: {
+      name: "projeto",
+      scripts: { build: "tsc", start: "node dist/index.js" },
+      engines: { node: ">=20" },
+    },
+    packageJsonError: null,
+    envExampleVars: ["PORT"],
+    envExampleContent: "PORT=\n",
+    sourceFiles: [
+      {
+        path: "src/index.ts",
+        content: 'const port = process.env.PORT;\napp.get("/health", handler);\n',
+      },
+    ],
+    readme: "# Projeto\n\nnpm install\nnpm start\n",
+    ciFiles: [".github/workflows/ci.yml"],
+    nodeVersionFile: null,
+    hasDotEnv: false,
+    gitignore: "node_modules/\n.env\n",
+    ...overrides,
+  };
+}
+
+function ids(result) {
+  return result.findings.map((finding) => finding.id);
+}
+
+test("projeto correto não gera achados e sai com código 0", () => {
+  const result = analyzeProject(okSnapshot());
+  assert.deepEqual(result.findings, []);
+  assert.equal(exitCodeFor(result, false), 0);
+  assert.equal(exitCodeFor(result, true), 0);
+});
+
+test("parseEnvExample ignora comentário, aceita export e remove repetidas", () => {
+  const vars = parseEnvExample("# comentário\nPORT=3000\nexport DATABASE_URL=\nPORT=4000\nlinha-invalida\n");
+  assert.deepEqual(vars, ["PORT", "DATABASE_URL"]);
+});
+
+test("extractEnvUsed reconhece os padrões comuns e ignora NODE_ENV", () => {
+  const files = [
+    {
+      path: "a.ts",
+      content: [
+        "process.env.DATABASE_URL",
+        'process.env["API_KEY"]',
+        "import.meta.env.VITE_URL",
+        "process.env.NODE_ENV",
+      ].join("\n"),
+    },
+    { path: "b.py", content: 'os.environ["FILA_URL"]\nos.getenv("CACHE_URL")' },
+  ];
+  assert.deepEqual(extractEnvUsed(files), [
+    "API_KEY",
+    "CACHE_URL",
+    "DATABASE_URL",
+    "FILA_URL",
+    "VITE_URL",
+  ]);
+});
+
+test("scripts build e start ausentes são erros", () => {
+  const result = analyzeProject(okSnapshot({ packageJson: { name: "projeto", engines: { node: ">=20" } } }));
+  assert.ok(ids(result).includes("script-build-ausente"));
+  assert.ok(ids(result).includes("script-start-ausente"));
+  assert.equal(result.errors, 2);
+  assert.equal(exitCodeFor(result, false), 1);
+});
+
+test("package.json ausente e inválido são erros distintos", () => {
+  const absent = analyzeProject(okSnapshot({ packageJson: null }));
+  assert.ok(ids(absent).includes("package-json-ausente"));
+
+  const invalid = analyzeProject(
+    okSnapshot({ packageJson: null, packageJsonError: "Unexpected token" })
+  );
+  assert.ok(ids(invalid).includes("package-json-invalido"));
+});
+
+test("variável usada sem .env.example é erro", () => {
+  const result = analyzeProject(okSnapshot({ envExampleVars: null, envExampleContent: null }));
+  assert.ok(ids(result).includes("env-example-ausente"));
+});
+
+test("variável usada e não documentada é erro, documentada e não usada é aviso", () => {
+  const result = analyzeProject(
+    okSnapshot({
+      envExampleVars: ["VARIAVEL_ANTIGA"],
+      envExampleContent: "VARIAVEL_ANTIGA=\n",
+    })
+  );
+  const undocumented = result.findings.find((f) => f.id === "env-nao-documentada");
+  const unused = result.findings.find((f) => f.id === "env-nao-usada");
+  assert.equal(undocumented.severity, "erro");
+  assert.match(undocumented.cause, /PORT/);
+  assert.equal(unused.severity, "aviso");
+});
+
+test("valor preenchido em variável sensível do .env.example é aviso", () => {
+  const result = analyzeProject(
+    okSnapshot({
+      envExampleVars: ["PORT", "API_KEY"],
+      envExampleContent: "PORT=\nAPI_KEY=valor-preenchido-123456\n",
+      sourceFiles: [
+        {
+          path: "src/index.ts",
+          content: 'process.env.PORT; process.env.API_KEY; app.get("/health", handler);',
+        },
+      ],
+    })
+  );
+  assert.ok(ids(result).includes("env-example-com-valor"));
+});
+
+test(".env fora do .gitignore é erro e coberto não gera achado", () => {
+  const exposed = analyzeProject(okSnapshot({ hasDotEnv: true, gitignore: "node_modules/\n" }));
+  assert.ok(ids(exposed).includes("dotenv-fora-do-gitignore"));
+
+  const covered = analyzeProject(okSnapshot({ hasDotEnv: true }));
+  assert.ok(!ids(covered).includes("dotenv-fora-do-gitignore"));
+});
+
+test("segredo aparente é erro e o valor nunca aparece no relatório", () => {
+  const secretValue = "a1b2c3d4e5f6a7b8c9d0e1f2";
+  const result = analyzeProject(
+    okSnapshot({
+      sourceFiles: [
+        {
+          path: "src/index.ts",
+          content: `const token = "${secretValue}";\nprocess.env.PORT;\napp.get("/health", handler);\n`,
+        },
+      ],
+    })
+  );
+  const finding = result.findings.find((f) => f.id === "segredo-aparente");
+  assert.equal(finding.severity, "erro");
+  assert.equal(finding.location, "src/index.ts:1");
+  const report = formatReport(result, { projectPath: "projeto", strict: false, useColor: false });
+  assert.ok(!report.includes(secretValue));
+  assert.match(report, /Causa:/);
+  assert.match(report, /Correção:/);
+});
+
+test("valor de exemplo não é tratado como segredo e formato conhecido é detectado", () => {
+  const placeholder = findApparentSecrets([
+    { path: "a.ts", content: 'const apiKey = "seu-token-aqui";' },
+  ]);
+  assert.deepEqual(placeholder, []);
+
+  const aws = findApparentSecrets([
+    { path: "a.ts", content: 'const chave = "AKIAIOSFODNN7EXAMPLE";' },
+  ]);
+  assert.equal(aws.length, 1);
+  assert.equal(aws[0].kind, "chave de acesso da AWS");
+});
+
+test("health check, README, CI e versão do Node geram avisos quando faltam", () => {
+  const result = analyzeProject(
+    okSnapshot({
+      packageJson: { name: "projeto", scripts: { build: "tsc", start: "node dist/index.js" } },
+      sourceFiles: [{ path: "src/index.ts", content: "process.env.PORT;" }],
+      readme: "# Projeto\n\nSó uma descrição, sem comando nenhum.\n",
+      ciFiles: [],
+    })
+  );
+  for (const id of ["health-check-ausente", "readme-sem-como-rodar", "ci-ausente", "versao-node-ausente"]) {
+    const finding = result.findings.find((f) => f.id === id);
+    assert.ok(finding, `esperava o achado ${id}`);
+    assert.equal(finding.severity, "aviso");
+  }
+  assert.equal(result.errors, 0);
+  assert.equal(exitCodeFor(result, false), 0);
+  assert.equal(exitCodeFor(result, true), 1);
+});
+
+test("README ausente é erro e engines curinga é aviso", () => {
+  const result = analyzeProject(
+    okSnapshot({
+      readme: null,
+      packageJson: {
+        name: "projeto",
+        scripts: { build: "tsc", start: "node dist/index.js" },
+        engines: { node: "*" },
+      },
+    })
+  );
+  assert.equal(result.findings.find((f) => f.id === "readme-ausente").severity, "erro");
+  assert.equal(result.findings.find((f) => f.id === "versao-node-vaga").severity, "aviso");
+});
+
+test(".nvmrc satisfaz a declaração de versão do Node", () => {
+  const result = analyzeProject(
+    okSnapshot({
+      packageJson: { name: "projeto", scripts: { build: "tsc", start: "node dist/index.js" } },
+      nodeVersionFile: "20\n",
+    })
+  );
+  assert.ok(!ids(result).includes("versao-node-ausente"));
+});
+
+test("exemplo com problemas gera os achados esperados ao ler do disco", () => {
+  const result = analyzeProject(scanProject(join(root, "examples", "projeto-com-problemas")));
+  assert.equal(result.errors, 3);
+  assert.equal(result.warnings, 5);
+  for (const id of [
+    "script-start-ausente",
+    "env-nao-documentada",
+    "segredo-aparente",
+    "env-nao-usada",
+    "health-check-ausente",
+    "readme-sem-como-rodar",
+    "ci-ausente",
+    "versao-node-ausente",
+  ]) {
+    assert.ok(ids(result).includes(id), `esperava o achado ${id}`);
+  }
+});
+
+test("exemplo correto passa limpo ao ler do disco", () => {
+  const result = analyzeProject(scanProject(join(root, "examples", "projeto-ok")));
+  assert.deepEqual(result.findings, []);
+});
+
+test("leitura do disco ignora pastas de teste e de exemplos do próprio projeto", () => {
+  const result = analyzeProject(scanProject(root));
+  assert.equal(result.errors, 0);
+  assert.ok(!ids(result).includes("segredo-aparente"));
+  assert.ok(!ids(result).includes("env-example-ausente"));
+});
+
+test("CLI sai com 1 no exemplo com problemas e 0 no exemplo correto", () => {
+  const cli = join(root, "dist", "cli.js");
+  const bad = spawnSync(process.execPath, [cli, join(root, "examples", "projeto-com-problemas")], {
+    encoding: "utf8",
+  });
+  assert.equal(bad.status, 1);
+  assert.match(bad.stdout, /\[ERRO\]/);
+  assert.match(bad.stdout, /Resumo: 3 erro\(s\), 5 aviso\(s\)/);
+
+  const good = spawnSync(process.execPath, [cli, join(root, "examples", "projeto-ok")], {
+    encoding: "utf8",
+  });
+  assert.equal(good.status, 0);
+  assert.match(good.stdout, /Nenhum problema encontrado/);
+});
+
+test("CLI em modo JSON devolve resumo e achados estruturados", () => {
+  const cli = join(root, "dist", "cli.js");
+  const run = spawnSync(
+    process.execPath,
+    [cli, join(root, "examples", "projeto-com-problemas"), "--json"],
+    { encoding: "utf8" }
+  );
+  assert.equal(run.status, 1);
+  const parsed = JSON.parse(run.stdout);
+  assert.equal(parsed.exitCode, 1);
+  assert.deepEqual(parsed.summary, { errors: 3, warnings: 5, infos: 0 });
+  assert.equal(parsed.findings.length, 8);
+});
+
+test("CLI sai com 2 em caminho inexistente e em opção desconhecida", () => {
+  const cli = join(root, "dist", "cli.js");
+  const missing = spawnSync(process.execPath, [cli, join(root, "nao-existe")], { encoding: "utf8" });
+  assert.equal(missing.status, 2);
+
+  const unknown = spawnSync(process.execPath, [cli, "--opcao-inventada"], { encoding: "utf8" });
+  assert.equal(unknown.status, 2);
+});
