@@ -132,6 +132,33 @@ function nonEmptyString(value: unknown): string | null {
 const SEVERITY_ORDER: Record<Severity, number> = { erro: 0, aviso: 1, info: 2 };
 
 
+
+export interface EnvExampleUpdate {
+  content: string;
+  added: string[];
+}
+
+/**
+ * Monta o .env.example com as variáveis usadas e ainda não documentadas.
+ * Eu só escrevo nomes, nunca valores, e preservo o conteúdo que já existe,
+ * incluindo comentários e a ordem que a pessoa escolheu.
+ */
+export function buildEnvExample(existingContent: string | null, usedVars: string[]): EnvExampleUpdate {
+  const declared = existingContent === null ? [] : parseEnvExample(existingContent);
+  const added = usedVars.filter((name) => !declared.includes(name)).sort();
+  if (added.length === 0) {
+    return { content: existingContent ?? "", added };
+  }
+  const lines: string[] = [];
+  if (existingContent === null) {
+    lines.push("# Variáveis de ambiente do projeto. Copie para .env e preencha os valores reais fora do repositório.");
+  } else if (existingContent.trim() !== "") {
+    lines.push(existingContent.replace(/\s+$/, ""));
+  }
+  for (const name of added) lines.push(`${name}=`);
+  return { content: lines.join("\n") + "\n", added };
+}
+
 const BUILD_OUTPUT_DIRS = new Set(["dist", "build", "out", ".next", "coverage"]);
 
 /**

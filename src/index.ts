@@ -1,5 +1,6 @@
 export {
   analyzeProject,
+  buildEnvExample,
   exitCodeFor,
   extractEnvUsed,
   findFixedPort,
@@ -13,3 +14,4 @@ export {
 export { formatReport } from "./report";
 export { scanProject } from "./scan";
 export { AnalysisResult, Finding, ProjectSnapshot, Severity, SourceFile } from "./types";
+export type { EnvExampleUpdate } from "./rules";

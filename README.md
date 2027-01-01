@@ -59,6 +59,12 @@ Eu uso `--json` quando quero o resultado estruturado para outro script consumir:
 node dist/cli.js caminho/do/projeto --json
 ```
 
+Quando a análise aponta variável usada e não documentada, eu corrijo só essa parte com `--write-env-example`. Ele cria ou completa o `.env.example` apenas com os nomes que faltam, sem nenhum valor, preservando comentários e linhas que já existiam, e depois analisa o projeto de novo para o relatório já refletir a correção:
+
+```bash
+node dist/cli.js caminho/do/projeto --write-env-example
+```
+
 Eu consulto `node dist/cli.js --help` para rever as opções e `node dist/cli.js --version` para ver a versão.
 
 ## Códigos de saída

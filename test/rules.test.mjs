@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   analyzeProject,
+  buildEnvExample,
   exitCodeFor,
   extractEnvUsed,
   findApparentSecrets,
@@ -344,4 +347,35 @@ test("localhost fixo é aviso e reserva com variável de ambiente não gera acha
     })
   );
   assert.ok(!ids(fallback).includes("localhost-fixo"));
+});
+
+test("buildEnvExample cria arquivo só com nomes e completa sem apagar o existente", () => {
+  const created = buildEnvExample(null, ["DATABASE_URL", "PORT"]);
+  assert.deepEqual(created.added, ["DATABASE_URL", "PORT"]);
+  assert.match(created.content, /DATABASE_URL=\nPORT=\n$/);
+  assert.ok(!/DATABASE_URL=\S/.test(created.content));
+
+  const completed = buildEnvExample("# meu comentário\nPORT=3000\n", ["PORT", "API_KEY"]);
+  assert.deepEqual(completed.added, ["API_KEY"]);
+  assert.match(completed.content, /# meu comentário\nPORT=3000\nAPI_KEY=\n$/);
+
+  const untouched = buildEnvExample("PORT=\n", ["PORT"]);
+  assert.deepEqual(untouched.added, []);
+  assert.equal(untouched.content, "PORT=\n");
+});
+
+test("CLI com --write-env-example completa o arquivo e analisa de novo", () => {
+  const dir = mkdtempSync(join(tmpdir(), "deploycheck-"));
+  mkdirSync(join(dir, "src"));
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "x", scripts: { build: "tsc", start: "node src/index.js" }, engines: { node: ">=20" } }));
+  writeFileSync(join(dir, "package-lock.json"), "{}\n");
+  writeFileSync(join(dir, "README.md"), "# X\n\nnpm install\nnpm start\n");
+  writeFileSync(join(dir, ".env.example"), "PORT=\n");
+  writeFileSync(join(dir, "src", "index.js"), 'process.env.PORT; process.env.DATABASE_URL; app.get("/health", handler);\n');
+  const cli = join(root, "dist", "cli.js");
+  const run = spawnSync(process.execPath, [cli, dir, "--write-env-example"], { encoding: "utf8" });
+  assert.equal(readFileSync(join(dir, ".env.example"), "utf8"), "PORT=\nDATABASE_URL=\n");
+  assert.match(run.stdout, /\.env\.example atualizado com: DATABASE_URL/);
+  assert.ok(!run.stdout.includes("env-nao-documentada"));
+  assert.ok(!run.stdout.includes("fora do .env.example"));
 });
