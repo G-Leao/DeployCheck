@@ -22,6 +22,10 @@ Eu escrevi a ferramenta em TypeScript para Node, sem dependência de execução.
 | README sem instruções de como rodar | aviso |
 | Nenhum CI encontrado | aviso |
 | Versão do Node não declarada ou declarada como qualquer uma | aviso |
+| Nenhum arquivo de trava de dependências | aviso |
+| Script start apontando para arquivo que não existe | erro |
+| Porta fixa no código, sem ler a variável PORT | aviso |
+| Endereço local fixo no código | aviso |
 
 Quando eu encontro um segredo aparente, eu mostro só o arquivo, a linha e o tipo. Eu nunca imprimo o valor encontrado, porque o relatório não pode virar uma nova cópia do segredo.
 
@@ -55,6 +59,27 @@ Eu uso `--json` quando quero o resultado estruturado para outro script consumir:
 node dist/cli.js caminho/do/projeto --json
 ```
 
+Quando a análise aponta variável usada e não documentada, eu corrijo só essa parte com `--write-env-example`. Ele cria ou completa o `.env.example` apenas com os nomes que faltam, sem nenhum valor, preservando comentários e linhas que já existiam, e depois analisa o projeto de novo para o relatório já refletir a correção:
+
+```bash
+node dist/cli.js caminho/do/projeto --write-env-example
+```
+
+Eu gero o relatório em Markdown com `--format markdown`, pronto para colar numa descrição de PR ou numa issue. Os formatos aceitos são `text`, `json` e `markdown`, e `--json` continua funcionando como atalho:
+
+```bash
+node dist/cli.js caminho/do/projeto --format markdown
+```
+
+Quando uma regra não faz sentido para um projeto específico, eu declaro isso num `deploycheck.config.json` na raiz, em vez de ignorar o relatório inteiro. Eu consigo ignorar regras pelo identificador, mudar a gravidade de uma regra ou desligar uma regra com `off`. Configuração inválida vira erro no relatório e nenhuma regra é aplicada, para eu nunca achar que desliguei algo que continua ativo:
+
+```json
+{
+  "ignore": ["ci-ausente"],
+  "severity": { "health-check-ausente": "erro", "lockfile-ausente": "off" }
+}
+```
+
 Eu consulto `node dist/cli.js --help` para rever as opções e `node dist/cli.js --version` para ver a versão.
 
 ## Códigos de saída
@@ -74,7 +99,7 @@ npm run example:problemas
 npm run example:ok
 ```
 
-O exemplo com problemas termina com código de saída 1 e mostra 3 erros e 5 avisos: falta script start, a variável API_KEY é usada e não está documentada, existe um segredo aparente no código, uma variável documentada não é usada, não há health check, o README não explica como rodar, não há CI e a versão do Node não está declarada. O valor de segredo desse exemplo é fictício e existe só para disparar a regra. O exemplo correto termina com código de saída 0.
+O exemplo com problemas termina com código de saída 1 e mostra 3 erros e 6 avisos: falta script start, a variável API_KEY é usada e não está documentada, existe um segredo aparente no código, uma variável documentada não é usada, não há health check, o README não explica como rodar, não há CI, a versão do Node não está declarada e falta o arquivo de trava de dependências. O valor de segredo desse exemplo é fictício e existe só para disparar a regra. O exemplo correto termina com código de saída 0.
 
 ## Como eu testo
 
@@ -93,7 +118,7 @@ src/
   types.ts    tipos da fotografia do projeto e dos achados
   rules.ts    regras puras de análise e cálculo do código de saída
   scan.ts     leitura do projeto no disco
-  report.ts   montagem do relatório de terminal
+  report.ts   montagem dos relatórios de terminal e Markdown
   cli.ts      entrada de linha de comando
   index.ts    exportações públicas
 test/

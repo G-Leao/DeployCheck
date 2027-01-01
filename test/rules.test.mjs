@@ -1,14 +1,19 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   analyzeProject,
+  buildEnvExample,
   exitCodeFor,
   extractEnvUsed,
   findApparentSecrets,
+  formatMarkdownReport,
   formatReport,
+  parseConfig,
   parseEnvExample,
   scanProject,
 } from "../dist/index.js";
@@ -36,6 +41,8 @@ function okSnapshot(overrides = {}) {
     nodeVersionFile: null,
     hasDotEnv: false,
     gitignore: "node_modules/\n.env\n",
+    lockFiles: ["package-lock.json"],
+    existingFiles: ["package.json", "src/index.ts"],
     ...overrides,
   };
 }
@@ -220,7 +227,7 @@ test(".nvmrc satisfaz a declaração de versão do Node", () => {
 test("exemplo com problemas gera os achados esperados ao ler do disco", () => {
   const result = analyzeProject(scanProject(join(root, "examples", "projeto-com-problemas")));
   assert.equal(result.errors, 3);
-  assert.equal(result.warnings, 5);
+  assert.equal(result.warnings, 6);
   for (const id of [
     "script-start-ausente",
     "env-nao-documentada",
@@ -230,6 +237,7 @@ test("exemplo com problemas gera os achados esperados ao ler do disco", () => {
     "readme-sem-como-rodar",
     "ci-ausente",
     "versao-node-ausente",
+    "lockfile-ausente",
   ]) {
     assert.ok(ids(result).includes(id), `esperava o achado ${id}`);
   }
@@ -254,7 +262,7 @@ test("CLI sai com 1 no exemplo com problemas e 0 no exemplo correto", () => {
   });
   assert.equal(bad.status, 1);
   assert.match(bad.stdout, /\[ERRO\]/);
-  assert.match(bad.stdout, /Resumo: 3 erro\(s\), 5 aviso\(s\)/);
+  assert.match(bad.stdout, /Resumo: 3 erro\(s\), 6 aviso\(s\)/);
 
   const good = spawnSync(process.execPath, [cli, join(root, "examples", "projeto-ok")], {
     encoding: "utf8",
@@ -273,8 +281,8 @@ test("CLI em modo JSON devolve resumo e achados estruturados", () => {
   assert.equal(run.status, 1);
   const parsed = JSON.parse(run.stdout);
   assert.equal(parsed.exitCode, 1);
-  assert.deepEqual(parsed.summary, { errors: 3, warnings: 5, infos: 0 });
-  assert.equal(parsed.findings.length, 8);
+  assert.deepEqual(parsed.summary, { errors: 3, warnings: 6, infos: 0 });
+  assert.equal(parsed.findings.length, 9);
 });
 
 test("CLI sai com 2 em caminho inexistente e em opção desconhecida", () => {
@@ -284,4 +292,139 @@ test("CLI sai com 2 em caminho inexistente e em opção desconhecida", () => {
 
   const unknown = spawnSync(process.execPath, [cli, "--opcao-inventada"], { encoding: "utf8" });
   assert.equal(unknown.status, 2);
+});
+
+test("lockfile ausente é aviso e presente não gera achado", () => {
+  const missing = analyzeProject(okSnapshot({ lockFiles: [] }));
+  assert.equal(missing.findings.find((f) => f.id === "lockfile-ausente").severity, "aviso");
+  const present = analyzeProject(okSnapshot());
+  assert.ok(!ids(present).includes("lockfile-ausente"));
+});
+
+test("start apontando para arquivo inexistente é erro, saída de build não é conferida", () => {
+  const missing = analyzeProject(
+    okSnapshot({
+      packageJson: { name: "projeto", scripts: { build: "tsc", start: "node src/servidor.js" }, engines: { node: ">=20" } },
+    })
+  );
+  assert.equal(missing.findings.find((f) => f.id === "start-arquivo-inexistente").severity, "erro");
+
+  const buildOutput = analyzeProject(okSnapshot());
+  assert.ok(!ids(buildOutput).includes("start-arquivo-inexistente"));
+});
+
+test("porta fixa sem ler PORT é aviso e lendo PORT não gera achado", () => {
+  const fixed = analyzeProject(
+    okSnapshot({
+      envExampleVars: [],
+      envExampleContent: "",
+      sourceFiles: [{ path: "src/index.ts", content: 'app.get("/health", handler);\napp.listen(3000);\n' }],
+    })
+  );
+  const finding = fixed.findings.find((f) => f.id === "porta-fixa");
+  assert.equal(finding.severity, "aviso");
+  assert.equal(finding.location, "src/index.ts:2");
+
+  const fromEnv = analyzeProject(
+    okSnapshot({
+      sourceFiles: [{ path: "src/index.ts", content: 'const port = process.env.PORT;\napp.get("/health", handler);\napp.listen(3000);\n' }],
+    })
+  );
+  assert.ok(!ids(fromEnv).includes("porta-fixa"));
+});
+
+test("localhost fixo é aviso e reserva com variável de ambiente não gera achado", () => {
+  const fixed = analyzeProject(
+    okSnapshot({
+      sourceFiles: [{ path: "src/index.ts", content: 'process.env.PORT;\napp.get("/health", handler);\nconst api = "http://localhost:3333";\n' }],
+    })
+  );
+  assert.equal(fixed.findings.find((f) => f.id === "localhost-fixo").location, "src/index.ts:3");
+
+  const fallback = analyzeProject(
+    okSnapshot({
+      envExampleVars: ["PORT", "API_URL"],
+      envExampleContent: "PORT=\nAPI_URL=\n",
+      sourceFiles: [{ path: "src/index.ts", content: 'process.env.PORT;\napp.get("/health", handler);\nconst api = process.env.API_URL || "http://localhost:3333";\n' }],
+    })
+  );
+  assert.ok(!ids(fallback).includes("localhost-fixo"));
+});
+
+test("buildEnvExample cria arquivo só com nomes e completa sem apagar o existente", () => {
+  const created = buildEnvExample(null, ["DATABASE_URL", "PORT"]);
+  assert.deepEqual(created.added, ["DATABASE_URL", "PORT"]);
+  assert.match(created.content, /DATABASE_URL=\nPORT=\n$/);
+  assert.ok(!/DATABASE_URL=\S/.test(created.content));
+
+  const completed = buildEnvExample("# meu comentário\nPORT=3000\n", ["PORT", "API_KEY"]);
+  assert.deepEqual(completed.added, ["API_KEY"]);
+  assert.match(completed.content, /# meu comentário\nPORT=3000\nAPI_KEY=\n$/);
+
+  const untouched = buildEnvExample("PORT=\n", ["PORT"]);
+  assert.deepEqual(untouched.added, []);
+  assert.equal(untouched.content, "PORT=\n");
+});
+
+test("CLI com --write-env-example completa o arquivo e analisa de novo", () => {
+  const dir = mkdtempSync(join(tmpdir(), "deploycheck-"));
+  mkdirSync(join(dir, "src"));
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "x", scripts: { build: "tsc", start: "node src/index.js" }, engines: { node: ">=20" } }));
+  writeFileSync(join(dir, "package-lock.json"), "{}\n");
+  writeFileSync(join(dir, "README.md"), "# X\n\nnpm install\nnpm start\n");
+  writeFileSync(join(dir, ".env.example"), "PORT=\n");
+  writeFileSync(join(dir, "src", "index.js"), 'process.env.PORT; process.env.DATABASE_URL; app.get("/health", handler);\n');
+  const cli = join(root, "dist", "cli.js");
+  const run = spawnSync(process.execPath, [cli, dir, "--write-env-example"], { encoding: "utf8" });
+  assert.equal(readFileSync(join(dir, ".env.example"), "utf8"), "PORT=\nDATABASE_URL=\n");
+  assert.match(run.stdout, /\.env\.example atualizado com: DATABASE_URL/);
+  assert.ok(!run.stdout.includes("env-nao-documentada"));
+  assert.ok(!run.stdout.includes("fora do .env.example"));
+});
+
+test("configuração ignora regra, muda gravidade e desliga regra", () => {
+  const snapshot = okSnapshot({ ciFiles: [], readme: "# Projeto\n\nSem comando.\n" });
+  const plain = analyzeProject(snapshot);
+  assert.ok(ids(plain).includes("ci-ausente"));
+
+  const configured = analyzeProject(snapshot, {
+    ignore: ["ci-ausente"],
+    severity: { "readme-sem-como-rodar": "erro" },
+  });
+  assert.ok(!ids(configured).includes("ci-ausente"));
+  assert.equal(configured.findings.find((f) => f.id === "readme-sem-como-rodar").severity, "erro");
+  assert.equal(exitCodeFor(configured, false), 1);
+
+  const off = analyzeProject(snapshot, { severity: { "ci-ausente": "off" } });
+  assert.ok(!ids(off).includes("ci-ausente"));
+});
+
+test("configuração inválida vira erro e nenhuma regra é aplicada", () => {
+  assert.equal(parseConfig("{ quebrado").error !== null, true);
+  assert.equal(parseConfig('{"ignore": "ci-ausente"}').error !== null, true);
+  assert.deepEqual(parseConfig(null), { config: {}, error: null });
+
+  const result = analyzeProject(okSnapshot({ ciFiles: [], configContent: "{ quebrado" }));
+  assert.ok(ids(result).includes("config-invalida"));
+  assert.ok(ids(result).includes("ci-ausente"));
+});
+
+test("relatório em Markdown tem tabela e escapa o separador", () => {
+  const result = analyzeProject(okSnapshot({ ciFiles: [] }));
+  const markdown = formatMarkdownReport(result, { projectPath: "projeto", strict: false, useColor: false });
+  assert.match(markdown, /^## DeployCheck/);
+  assert.match(markdown, /\| AVISO \| Nenhum CI encontrado \|/);
+
+  const clean = formatMarkdownReport(analyzeProject(okSnapshot()), { projectPath: "projeto", strict: false, useColor: false });
+  assert.match(clean, /Nenhum problema encontrado/);
+});
+
+test("CLI aceita --format markdown e recusa formato desconhecido com código 2", () => {
+  const cli = join(root, "dist", "cli.js");
+  const run = spawnSync(process.execPath, [cli, join(root, "examples", "projeto-ok"), "--format", "markdown"], { encoding: "utf8" });
+  assert.equal(run.status, 0);
+  assert.match(run.stdout, /^## DeployCheck/);
+
+  const bad = spawnSync(process.execPath, [cli, "--format", "xml"], { encoding: "utf8" });
+  assert.equal(bad.status, 2);
 });

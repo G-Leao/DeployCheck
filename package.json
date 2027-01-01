@@ -2,7 +2,7 @@
   "bin": {
     "deploycheck": "dist/cli.js"
   },
-  "description": "CLI que analisa um projeto Node antes do deploy e aponta problemas com causa e correção.",
+  "description": "CLI que analisa um projeto Node antes do deploy e aponta problemas com causa e corre\u00e7\u00e3o.",
   "devDependencies": {
     "@types/node": "^22.20.8",
     "typescript": "^5.7.0"
@@ -22,5 +22,5 @@
     "test": "npm run build && node --test"
   },
   "types": "dist/index.d.ts",
-  "version": "0.1.0"
+  "version": "0.2.0"
 }

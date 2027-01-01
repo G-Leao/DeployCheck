@@ -60,3 +60,34 @@ export function formatReport(result: AnalysisResult, options: ReportOptions): st
 
   return lines.join("\n");
 }
+
+
+function escapeMarkdown(text: string): string {
+  return text.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+}
+
+/**
+ * Relatório em Markdown, pronto para colar numa descrição de PR ou numa
+ * issue. Função pura, igual ao relatório de terminal.
+ */
+export function formatMarkdownReport(result: AnalysisResult, options: ReportOptions): string {
+  const lines: string[] = [];
+  lines.push("## DeployCheck");
+  lines.push("");
+  lines.push(`Projeto: \`${options.projectPath}\``);
+  lines.push("");
+  lines.push(`Resumo: ${result.errors} erro(s), ${result.warnings} aviso(s), ${result.infos} info(s).`);
+  lines.push("");
+  if (result.findings.length === 0) {
+    lines.push("Nenhum problema encontrado. O projeto passou em todas as verificações.");
+    return lines.join("\n");
+  }
+  lines.push("| Gravidade | Achado | Local | Causa | Correção |");
+  lines.push("| --- | --- | --- | --- | --- |");
+  for (const finding of result.findings) {
+    lines.push(
+      `| ${SEVERITY_LABEL[finding.severity]} | ${escapeMarkdown(finding.title)} | ${escapeMarkdown(finding.location ?? "")} | ${escapeMarkdown(finding.cause)} | ${escapeMarkdown(finding.fix)} |`
+    );
+  }
+  return lines.join("\n");
+}

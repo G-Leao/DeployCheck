@@ -1,4 +1,4 @@
-import { AnalysisResult, Finding, ProjectSnapshot, Severity, SourceFile } from "./types";
+import { AnalysisResult, DeployCheckConfig, Finding, ProjectSnapshot, Severity, SourceFile } from "./types";
 
 /**
  * Regras puras do DeployCheck. Nenhuma função deste arquivo acessa o disco,
@@ -131,7 +131,134 @@ function nonEmptyString(value: unknown): string | null {
 
 const SEVERITY_ORDER: Record<Severity, number> = { erro: 0, aviso: 1, info: 2 };
 
-export function analyzeProject(snapshot: ProjectSnapshot): AnalysisResult {
+
+
+export interface EnvExampleUpdate {
+  content: string;
+  added: string[];
+}
+
+/**
+ * Monta o .env.example com as variáveis usadas e ainda não documentadas.
+ * Eu só escrevo nomes, nunca valores, e preservo o conteúdo que já existe,
+ * incluindo comentários e a ordem que a pessoa escolheu.
+ */
+export function buildEnvExample(existingContent: string | null, usedVars: string[]): EnvExampleUpdate {
+  const declared = existingContent === null ? [] : parseEnvExample(existingContent);
+  const added = usedVars.filter((name) => !declared.includes(name)).sort();
+  if (added.length === 0) {
+    return { content: existingContent ?? "", added };
+  }
+  const lines: string[] = [];
+  if (existingContent === null) {
+    lines.push("# Variáveis de ambiente do projeto. Copie para .env e preencha os valores reais fora do repositório.");
+  } else if (existingContent.trim() !== "") {
+    lines.push(existingContent.replace(/\s+$/, ""));
+  }
+  for (const name of added) lines.push(`${name}=`);
+  return { content: lines.join("\n") + "\n", added };
+}
+
+
+export interface ParsedConfig {
+  config: DeployCheckConfig;
+  error: string | null;
+}
+
+/** Lê o deploycheck.config.json sem confiar nele: formato errado vira erro claro. */
+export function parseConfig(content: string | null | undefined): ParsedConfig {
+  if (!content) return { config: {}, error: null };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch (error) {
+    return { config: {}, error: error instanceof Error ? error.message : String(error) };
+  }
+  const record = asRecord(parsed);
+  if (!record) return { config: {}, error: "o conteúdo não é um objeto JSON" };
+  const config: DeployCheckConfig = {};
+  if (record.ignore !== undefined) {
+    if (!Array.isArray(record.ignore) || record.ignore.some((item) => typeof item !== "string")) {
+      return { config: {}, error: "o campo ignore precisa ser uma lista de textos" };
+    }
+    config.ignore = record.ignore as string[];
+  }
+  if (record.severity !== undefined) {
+    const severity = asRecord(record.severity);
+    if (!severity) return { config: {}, error: "o campo severity precisa ser um objeto" };
+    const valid = new Set(["erro", "aviso", "info", "off"]);
+    for (const [id, value] of Object.entries(severity)) {
+      if (typeof value !== "string" || !valid.has(value)) {
+        return { config: {}, error: `gravidade inválida para a regra ${id}` };
+      }
+    }
+    config.severity = severity as Record<string, Severity | "off">;
+  }
+  return { config, error: null };
+}
+
+function applyConfig(findings: Finding[], config: DeployCheckConfig): Finding[] {
+  const ignored = new Set(config.ignore ?? []);
+  return findings
+    .filter((finding) => !ignored.has(finding.id) && config.severity?.[finding.id] !== "off")
+    .map((finding) => {
+      const severity = config.severity?.[finding.id];
+      return severity && severity !== "off" ? { ...finding, severity } : finding;
+    });
+}
+
+const BUILD_OUTPUT_DIRS = new Set(["dist", "build", "out", ".next", "coverage"]);
+
+/**
+ * Extrai o arquivo que o script start executa com node, quando ele aponta
+ * para um caminho local. Saída de build fica de fora da conferência de
+ * existência, porque ela só nasce depois que o build roda no deploy.
+ */
+export function startScriptTarget(startScript: string): string | null {
+  const match = startScript.match(/\bnode(?:\s+--\S+)*\s+["']?([.\w/-]+\.(?:js|mjs|cjs))["']?/);
+  if (!match) return null;
+  const target = match[1].replace(/^\.\//, "");
+  if (BUILD_OUTPUT_DIRS.has(target.split("/")[0])) return null;
+  return target;
+}
+
+export interface LineHit {
+  path: string;
+  line: number;
+}
+
+/** Porta fixa no listen, sem leitura de PORT no projeto inteiro. */
+export function findFixedPort(files: SourceFile[]): LineHit[] {
+  const readsPort = files.some((file) => /\bPORT\b/.test(file.content) && /(process\.env|import\.meta\.env)/.test(file.content));
+  if (readsPort) return [];
+  const hits: LineHit[] = [];
+  for (const file of files) {
+    file.content.split(/\r?\n/).forEach((line, index) => {
+      if (/\.listen\(\s*\d{2,5}\s*[,)]/.test(line)) {
+        hits.push({ path: file.path, line: index + 1 });
+      }
+    });
+  }
+  return hits;
+}
+
+/**
+ * Endereço local fixo no código. Linha que já lê variável de ambiente fica
+ * de fora, porque ali o endereço local é só reserva para desenvolvimento.
+ */
+export function findHardcodedLocalhost(files: SourceFile[]): LineHit[] {
+  const hits: LineHit[] = [];
+  for (const file of files) {
+    file.content.split(/\r?\n/).forEach((line, index) => {
+      if (/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/.test(line) && !/(process\.env|import\.meta\.env)/.test(line)) {
+        hits.push({ path: file.path, line: index + 1 });
+      }
+    });
+  }
+  return hits;
+}
+
+export function analyzeProject(snapshot: ProjectSnapshot, configOverride?: DeployCheckConfig): AnalysisResult {
   const findings: Finding[] = [];
   const pkg = snapshot.packageJson;
   const scripts = pkg ? asRecord(pkg.scripts) : null;
@@ -176,6 +303,56 @@ export function analyzeProject(snapshot: ProjectSnapshot): AnalysisResult {
         location: "package.json",
       });
     }
+  }
+
+  // Arquivo de trava de dependências
+  if (pkg && snapshot.lockFiles !== undefined && snapshot.lockFiles.length === 0) {
+    findings.push({
+      id: "lockfile-ausente",
+      severity: "aviso",
+      title: "Nenhum arquivo de trava de dependências",
+      cause: "Não encontrei package-lock.json, yarn.lock, pnpm-lock.yaml ou bun.lock na raiz. Sem a trava, o deploy pode instalar versões diferentes das que você testou e quebrar sem nenhuma mudança no seu código.",
+      fix: "Rode a instalação com o gerenciador do projeto e commite o arquivo de trava gerado.",
+      location: "package.json",
+    });
+  }
+
+  // Script start apontando para arquivo que não existe
+  const startScript = scripts ? nonEmptyString(scripts.start) : null;
+  if (startScript && snapshot.existingFiles !== undefined) {
+    const target = startScriptTarget(startScript);
+    if (target && !snapshot.existingFiles.includes(target)) {
+      findings.push({
+        id: "start-arquivo-inexistente",
+        severity: "erro",
+        title: "Script start aponta para arquivo que não existe",
+        cause: `O script start executa ${target}, mas esse arquivo não existe no projeto e também não é saída conhecida de build. O deploy termina e a aplicação não sobe.`,
+        fix: "Corrija o caminho no script start ou crie o arquivo de entrada que ele espera.",
+        location: "package.json",
+      });
+    }
+  }
+
+  // Porta fixa e endereço local fixo
+  for (const hit of findFixedPort(snapshot.sourceFiles)) {
+    findings.push({
+      id: "porta-fixa",
+      severity: "aviso",
+      title: "Porta fixa no código, sem ler a variável PORT",
+      cause: "O servidor escuta numa porta escrita direto no código e o projeto não lê a variável PORT. Plataformas de deploy costumam entregar a porta por essa variável, e ignorar isso faz a aplicação subir numa porta que ninguém alcança.",
+      fix: "Leia a porta da variável PORT do ambiente, com um valor padrão só para rodar localmente, e documente PORT no .env.example.",
+      location: `${hit.path}:${hit.line}`,
+    });
+  }
+  for (const hit of findHardcodedLocalhost(snapshot.sourceFiles)) {
+    findings.push({
+      id: "localhost-fixo",
+      severity: "aviso",
+      title: "Endereço local fixo no código",
+      cause: "Encontrei um endereço localhost ou 127.0.0.1 escrito direto no código, sem leitura de variável de ambiente na mesma linha. Em produção esse endereço aponta para a própria máquina do deploy, não para o serviço que você queria chamar.",
+      fix: "Mova o endereço para uma variável de ambiente, documente a variável no .env.example e cadastre o valor real no painel da plataforma.",
+      location: `${hit.path}:${hit.line}`,
+    });
   }
 
   // Variáveis de ambiente: uso no código contra o .env.example
@@ -325,6 +502,23 @@ export function analyzeProject(snapshot: ProjectSnapshot): AnalysisResult {
       location: "package.json",
     });
   }
+
+  const parsedConfig = configOverride
+    ? { config: configOverride, error: null }
+    : parseConfig(snapshot.configContent);
+  const configured = applyConfig(findings, parsedConfig.config);
+  if (parsedConfig.error) {
+    configured.push({
+      id: "config-invalida",
+      severity: "erro",
+      title: "Arquivo de configuração inválido",
+      cause: `O deploycheck.config.json existe, mas eu não consegui aplicar: ${parsedConfig.error}. Nenhuma regra foi ignorada nem teve a gravidade mudada.`,
+      fix: 'Corrija o deploycheck.config.json. O formato aceito é { "ignore": ["ci-ausente"], "severity": { "health-check-ausente": "erro" } }.',
+      location: "deploycheck.config.json",
+    });
+  }
+  findings.length = 0;
+  findings.push(...configured);
 
   findings.sort(
     (a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || a.id.localeCompare(b.id)
